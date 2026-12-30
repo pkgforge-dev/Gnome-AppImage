@@ -1,0 +1,319 @@
+#!/bin/sh
+
+# Start a private D-Bus session bus for nested gnome-shell so it does not
+# collide with a host GNOME session, and rewrite bundled service Exec= paths
+# to the live mount point. Follows KDE-Partition-Manager-AppImage's hook style.
+
+_gnome_dbus_probe() {
+	if ! is_cmd dbus-send; then
+		return 1
+	fi
+	dbus-send --bus="$1" --type=method_call --print-reply \
+		--reply-timeout=2000 --dest=org.freedesktop.DBus / \
+		org.freedesktop.DBus.ListNames >/dev/null 2>&1
+}
+
+_gnome_xml_escape() {
+	printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+_gnome_exec_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+# D-Bus unix:path= addresses require percent-encoding for spaces and
+# delimiters such as &, comma, semicolon, and =.
+_gnome_dbus_addr_escape() {
+	printf '%s' "$1" | LC_ALL=C od -An -v -tx1 | LC_ALL=C awk '
+		BEGIN {
+			for (i = 48; i <= 57; i++) ok[sprintf("%02x", i)] = sprintf("%c", i)
+			for (i = 65; i <= 90; i++) ok[sprintf("%02x", i)] = sprintf("%c", i)
+			for (i = 97; i <= 122; i++) ok[sprintf("%02x", i)] = sprintf("%c", i)
+			ok["2d"] = "-"
+			ok["2e"] = "."
+			ok["2f"] = "/"
+			ok["5f"] = "_"
+		}
+		{
+			for (i = 1; i <= NF; i++) {
+				b = tolower($i)
+				if (b in ok) {
+					printf "%s", ok[b]
+				} else {
+					printf "%%%s", toupper(b)
+				}
+			}
+		}
+	'
+}
+
+_gnome_shell_running() {
+	if ! is_cmd dbus-send; then
+		return 1
+	fi
+	dbus-send --bus="$1" --type=method_call --print-reply \
+		--reply-timeout=2000 --dest=org.freedesktop.DBus \
+		/org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
+		string:org.gnome.Shell 2>/dev/null | grep -q 'boolean true'
+}
+
+_gnome_mode=nested
+case "${1:-}" in
+	-h|--help|--version|--list-modes|gnome-session)
+		_gnome_mode=passthrough
+		;;
+	*)
+		_gnome_has_devkit=0
+		_gnome_has_session_flag=0
+		for _arg do
+			case "$_arg" in
+				--devkit)
+					_gnome_has_devkit=1
+					;;
+				--wayland|--display-server)
+					_gnome_has_session_flag=1
+					;;
+			esac
+		done
+		if [ "$_gnome_has_devkit" = 0 ] && [ "$_gnome_has_session_flag" = 1 ]; then
+			_gnome_mode=session
+		fi
+		;;
+esac
+
+if [ "$_gnome_mode" != passthrough ]; then
+	if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+		mkdir -p -m 700 "$RUNTIMEDIR"
+		XDG_RUNTIME_DIR="$RUNTIMEDIR"
+		export XDG_RUNTIME_DIR
+	fi
+
+	if [ -z "${1:-}" ]; then
+		set -- --devkit --wayland
+	fi
+
+	_gnome_src_services="$APPDIR/share/dbus-1/services"
+	if [ -d "$_gnome_src_services" ]; then
+		_gnome_rt="$RUNTIMEDIR/anylinux-gnome"
+		_gnome_dbus_dir="$_gnome_rt/dbus-1"
+		_gnome_dst_services="$_gnome_dbus_dir/services"
+		_gnome_dbus_conf="$_gnome_dbus_dir/session.conf"
+		_gnome_bus_sock="$_gnome_dbus_dir/bus"
+		_gnome_bus_addr="unix:path=$(_gnome_dbus_addr_escape "$_gnome_bus_sock")"
+		_gnome_appdir_exec=$(_gnome_exec_escape "$APPDIR")
+
+		mkdir -p -m 700 "$_gnome_dbus_dir"
+		mkdir -p "$_gnome_dst_services"
+		rm -f "$_gnome_dst_services"/* "$_gnome_dbus_conf"
+
+		for _svc in "$_gnome_src_services"/*.service; do
+			if [ ! -f "$_svc" ]; then
+				continue
+			fi
+			_out="$_gnome_dst_services/${_svc##*/}"
+			while IFS= read -r _line || [ -n "$_line" ]; do
+				case "$_line" in
+					Exec=/usr/bin/gjs\ -m\ /usr/share/*)
+						_rest=${_line#"Exec=/usr/bin/gjs -m /usr/share/"}
+						_rest_exec=$(_gnome_exec_escape "$_rest")
+						printf 'Exec="%s/bin/gjs" -m "%s/share/%s"\n' \
+							"$_gnome_appdir_exec" "$_gnome_appdir_exec" "$_rest_exec"
+						;;
+					Exec=/usr/bin/*|Exec=/usr/lib/*|Exec=/usr/libexec/*)
+						_cmd=${_line#Exec=}
+						case "$_cmd" in
+							*" "*)
+								_bin=${_cmd%% *}
+								_args=" ${_cmd#* }"
+								;;
+							*)
+								_bin=$_cmd
+								_args=""
+								;;
+						esac
+						_bin_exec=$(_gnome_exec_escape "${_bin##*/}")
+						printf 'Exec="%s/bin/%s"%s\n' \
+							"$_gnome_appdir_exec" "$_bin_exec" "$_args"
+						;;
+					SystemdService=*)
+						;;
+					*)
+						printf '%s\n' "$_line"
+						;;
+				esac
+			done < "$_svc" > "$_out"
+		done
+
+		_gnome_esc_services=$(_gnome_xml_escape "$_gnome_dst_services")
+		cat <<-EOF > "$_gnome_dbus_conf"
+		<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+		 "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+		<busconfig>
+		  <type>session</type>
+		  <keep_umask/>
+		  <listen>unix:tmpdir=/tmp</listen>
+		  <auth>EXTERNAL</auth>
+		  <servicedir>$_gnome_esc_services</servicedir>
+		  <standard_session_servicedirs />
+		  <policy context="default">
+		    <allow send_destination="*" eavesdrop="true"/>
+		    <allow eavesdrop="true"/>
+		    <allow own="*"/>
+		  </policy>
+		</busconfig>
+		EOF
+
+		_gnome_bus_ready=0
+		if [ -S "$_gnome_bus_sock" ]; then
+			if _gnome_dbus_probe "$_gnome_bus_addr"; then
+				_gnome_bus_ready=1
+				if is_cmd dbus-send; then
+					dbus-send --bus="$_gnome_bus_addr" --type=method_call \
+						--dest=org.freedesktop.DBus /org/freedesktop/DBus \
+						org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 || :
+				fi
+			fi
+		fi
+
+		if [ "$_gnome_bus_ready" = 0 ]; then
+			rm -f "$_gnome_bus_sock"
+			if is_cmd dbus-daemon; then
+				_gnome_errfile="$_gnome_dbus_dir/dbus-daemon.err"
+				rm -f "$_gnome_errfile"
+				_gnome_started=$(
+					cd /
+					dbus-daemon --fork --nopidfile \
+						--config-file="$_gnome_dbus_conf" \
+						--address="$_gnome_bus_addr" \
+						--print-address=1 2>"$_gnome_errfile"
+				) || :
+				if [ -n "$_gnome_started" ]; then
+					_gnome_bus_addr=$_gnome_started
+					rm -f "$_gnome_errfile"
+				elif [ -s "$_gnome_errfile" ]; then
+					err_msg "gnome-dbus: $(cat "$_gnome_errfile")"
+				fi
+				if _gnome_dbus_probe "$_gnome_bus_addr"; then
+					_gnome_bus_ready=1
+				fi
+			else
+				err_msg "gnome-dbus: dbus-daemon is missing"
+			fi
+		fi
+
+		if [ "$_gnome_bus_ready" = 1 ]; then
+			DBUS_SESSION_BUS_ADDRESS="$_gnome_bus_addr"
+			export DBUS_SESSION_BUS_ADDRESS
+			# gnome-shell 51 throws in timeLimitsManager.js:193 if Gio.DBus.system
+			# has no socket to connect to.
+			if [ -z "${DBUS_SYSTEM_BUS_ADDRESS:-}" ] && [ ! -S /run/dbus/system_bus_socket ]; then
+				DBUS_SYSTEM_BUS_ADDRESS="$_gnome_bus_addr"
+				export DBUS_SYSTEM_BUS_ADDRESS
+			fi
+			XDG_DATA_DIRS="$_gnome_rt${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+			export XDG_DATA_DIRS
+
+			# Stop the private bus (and its activated helpers) once the last
+			# AppImage launcher PID using it has exited.
+			_gnome_bus_pid=""
+			if is_cmd dbus-send; then
+				_gnome_bus_pid=$(dbus-send --bus="$_gnome_bus_addr" \
+					--type=method_call --print-reply --reply-timeout=2000 \
+					--dest=org.freedesktop.DBus /org/freedesktop/DBus \
+					org.freedesktop.DBus.GetConnectionUnixProcessID \
+					string:org.freedesktop.DBus 2>/dev/null | \
+					sed -n 's/.*uint32 \([0-9][0-9]*\).*/\1/p') || :
+			fi
+			case "$_gnome_bus_pid" in
+				''|*[!0-9]*)
+					;;
+				*)
+					_gnome_clients="$_gnome_dbus_dir/clients"
+					_gnome_owner="$$"
+					mkdir -p "$_gnome_clients"
+					: > "$_gnome_clients/$_gnome_owner"
+					(
+						cd /
+						_gnome_gsd_pids=""
+						_gnome_cleanup() {
+							if [ -n "$_gnome_gsd_pids" ]; then
+								for _gnome_gp in $_gnome_gsd_pids; do
+									kill "$_gnome_gp" 2>/dev/null || :
+								done
+							fi
+							rm -f "$_gnome_clients/$_gnome_owner"
+							_gnome_alive=0
+							for _gnome_cf in "$_gnome_clients"/*; do
+								if [ ! -f "$_gnome_cf" ]; then
+									continue
+								fi
+								_gnome_cpid=${_gnome_cf##*/}
+								if kill -0 "$_gnome_cpid" 2>/dev/null; then
+									_gnome_alive=1
+								else
+									rm -f "$_gnome_cf"
+								fi
+							done
+							if [ "$_gnome_alive" = 0 ]; then
+								kill "$_gnome_bus_pid" 2>/dev/null || :
+								rm -f "$_gnome_bus_sock" "$_gnome_dbus_conf"
+								rm -rf "$_gnome_clients" "$_gnome_dst_services"
+							fi
+						}
+						# elogind/display managers may signal the watchdog on
+						# logout before dbus-daemon --fork receives cleanup.
+						trap '_gnome_cleanup' TERM HUP
+						if [ "$_gnome_mode" = session ]; then
+							_gnome_tries=0
+							while [ "$_gnome_tries" -lt 60 ]; do
+								if ! kill -0 "$_gnome_owner" 2>/dev/null; then
+									break
+								fi
+								if _gnome_shell_running "$_gnome_bus_addr"; then
+									break
+								fi
+								_gnome_tries=$((_gnome_tries + 1))
+								sleep 0.5
+							done
+							if kill -0 "$_gnome_owner" 2>/dev/null && _gnome_shell_running "$_gnome_bus_addr"; then
+								if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
+									WAYLAND_DISPLAY=wayland-0
+									export WAYLAND_DISPLAY
+								fi
+								for _gnome_gsd in \
+									gsd-a11y-settings \
+									gsd-color \
+									gsd-datetime \
+									gsd-housekeeping \
+									gsd-keyboard \
+									gsd-media-keys \
+									gsd-power \
+									gsd-print-notifications \
+									gsd-rfkill \
+									gsd-screensaver-proxy \
+									gsd-sharing \
+									gsd-smartcard \
+									gsd-sound \
+									gsd-usb-protection \
+									gsd-wwan \
+									gsd-xsettings; do
+									if [ -x "$APPDIR/bin/$_gnome_gsd" ]; then
+										"$APPDIR/bin/$_gnome_gsd" \
+											</dev/null >/dev/null 2>&1 &
+										_gnome_gsd_pids="$_gnome_gsd_pids $!"
+									fi
+								done
+							fi
+						fi
+						while kill -0 "$_gnome_owner" 2>/dev/null; do
+							sleep 1
+						done
+						_gnome_cleanup
+					) </dev/null >/dev/null 2>&1 &
+					;;
+			esac
+		else
+			err_msg "gnome-dbus: failed to start private session bus"
+		fi
+	fi
+fi
