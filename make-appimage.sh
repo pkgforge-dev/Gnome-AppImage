@@ -13,7 +13,9 @@ export ICON=DUMMY
 export DESKTOP=DUMMY
 export MAIN_BIN=gnome-shell
 export PATH_MAPPING='/usr/bin/Xwayland:${SHARUN_DIR}/bin/Xwayland
+/usr/bin/gnome-control-center:${SHARUN_DIR}/bin/gnome-control-center
 /usr/bin/xkbcomp:${SHARUN_DIR}/bin/xkbcomp'
+export PATH_MAPPING_HARDCODED='Xwayland'
 # org.gnome.Shell.Screencast loads GStreamer via GJS, not direct DT_NEEDED.
 export DEPLOY_GSTREAMER=1
 
@@ -87,6 +89,7 @@ quick-sharun \
 # occurrences in libmutter, gsd-print-notifications, and gnome-session to
 # /tmp/<3chars> (AppDir/lib), while deploying these helpers into AppDir/bin.
 for _h in \
+	gnome-control-center-print-renderer \
 	gnome-session-init-worker \
 	gsd-printer               \
 	mutter-backlight-helper   \
