@@ -4,41 +4,34 @@
 # collide with a host GNOME session, and rewrite bundled service Exec= paths
 # to the live mount point. Follows KDE-Partition-Manager-AppImage's hook style.
 
+_gnome_dbus_call() {
+	is_cmd dbus-send || return 1
+	_gnome_bus=$1
+	shift
+	dbus-send --bus="$_gnome_bus" --type=method_call --print-reply \
+		--reply-timeout=2000 --dest=org.freedesktop.DBus "$@"
+}
+
 _gnome_dbus_probe() {
-	if ! is_cmd dbus-send; then
-		return 1
-	fi
-	dbus-send --bus="$1" --type=method_call --print-reply \
-		--reply-timeout=2000 --dest=org.freedesktop.DBus / \
-		org.freedesktop.DBus.ListNames >/dev/null 2>&1
+	_gnome_dbus_call "$1" / org.freedesktop.DBus.ListNames >/dev/null 2>&1
 }
 
 _gnome_xml_escape() {
 	printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
 
-_gnome_exec_escape() {
-	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
-}
-
 # D-Bus unix:path= addresses require percent-encoding for spaces and
 # delimiters such as &, comma, semicolon, and =.
 _gnome_dbus_addr_escape() {
 	printf '%s' "$1" | LC_ALL=C od -An -v -tx1 | LC_ALL=C awk '
-		BEGIN {
-			for (i = 48; i <= 57; i++) ok[sprintf("%02x", i)] = sprintf("%c", i)
-			for (i = 65; i <= 90; i++) ok[sprintf("%02x", i)] = sprintf("%c", i)
-			for (i = 97; i <= 122; i++) ok[sprintf("%02x", i)] = sprintf("%c", i)
-			ok["2d"] = "-"
-			ok["2e"] = "."
-			ok["2f"] = "/"
-			ok["5f"] = "_"
-		}
+		BEGIN { h = "0123456789abcdef" }
 		{
 			for (i = 1; i <= NF; i++) {
 				b = tolower($i)
-				if (b in ok) {
-					printf "%s", ok[b]
+				n = (index(h, substr(b, 1, 1)) - 1) * 16 + index(h, substr(b, 2, 1)) - 1
+				if ((n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) ||
+					b == "2d" || b == "2e" || b == "2f" || b == "5f") {
+					printf "%c", n
 				} else {
 					printf "%%%s", toupper(b)
 				}
@@ -48,12 +41,7 @@ _gnome_dbus_addr_escape() {
 }
 
 _gnome_shell_running() {
-	if ! is_cmd dbus-send; then
-		return 1
-	fi
-	dbus-send --bus="$1" --type=method_call --print-reply \
-		--reply-timeout=2000 --dest=org.freedesktop.DBus \
-		/org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
+	_gnome_dbus_call "$1" /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
 		string:org.gnome.Shell 2>/dev/null | grep -q 'boolean true'
 }
 
@@ -101,48 +89,40 @@ if [ "$_gnome_mode" != passthrough ]; then
 		_gnome_bus_sock="$_gnome_dbus_dir/bus"
 		_gnome_bus_addr="unix:path=$(_gnome_dbus_addr_escape "$_gnome_bus_sock")"
 		_gnome_bus_env_addr=$_gnome_bus_addr
-		_gnome_appdir_exec=$(_gnome_exec_escape "$APPDIR")
 
 		mkdir -p -m 700 "$_gnome_dbus_dir"
 		mkdir -p "$_gnome_dst_services"
 		rm -f "$_gnome_dst_services"/* "$_gnome_dbus_conf"
 
 		for _svc in "$_gnome_src_services"/*.service; do
-			if [ ! -f "$_svc" ]; then
-				continue
-			fi
-			_out="$_gnome_dst_services/${_svc##*/}"
-			while IFS= read -r _line || [ -n "$_line" ]; do
-				case "$_line" in
-					Exec=/usr/bin/gjs\ -m\ /usr/share/*)
-						_rest=${_line#"Exec=/usr/bin/gjs -m /usr/share/"}
-						_rest_exec=$(_gnome_exec_escape "$_rest")
-						printf 'Exec="%s/bin/gjs" -m "%s/share/%s"\n' \
-							"$_gnome_appdir_exec" "$_gnome_appdir_exec" "$_rest_exec"
-						;;
-					Exec=/usr/bin/*|Exec=/usr/lib/*|Exec=/usr/libexec/*)
-						_cmd=${_line#Exec=}
-						case "$_cmd" in
-							*" "*)
-								_bin=${_cmd%% *}
-								_args=" ${_cmd#* }"
-								;;
-							*)
-								_bin=$_cmd
-								_args=""
-								;;
-						esac
-						_bin_exec=$(_gnome_exec_escape "${_bin##*/}")
-						printf 'Exec="%s/bin/%s"%s\n' \
-							"$_gnome_appdir_exec" "$_bin_exec" "$_args"
-						;;
-					SystemdService=*)
-						;;
-					*)
-						printf '%s\n' "$_line"
-						;;
-				esac
-			done < "$_svc" > "$_out"
+			[ -f "$_svc" ] || continue
+			APPDIR="$APPDIR" awk '
+				function esc(s, out, i, c) {
+					out = ""
+					for (i = 1; i <= length(s); i++) {
+						c = substr(s, i, 1)
+						if (c == "\\" || c == "\"") out = out "\\" c
+						else out = out c
+					}
+					return out
+				}
+				BEGIN { app = esc(ENVIRON["APPDIR"]) }
+				index($0, "Exec=/usr/bin/gjs -m /usr/share/") == 1 {
+					printf "Exec=\"%s/bin/gjs\" -m \"%s/share/%s\"\n", app, app, esc(substr($0, 33))
+					next
+				}
+				/^Exec=\/usr\/(bin|lib|libexec)\// {
+					cmd = substr($0, 6)
+					sp = index(cmd, " ")
+					bin = sp ? substr(cmd, 1, sp - 1) : cmd
+					args = sp ? substr(cmd, sp) : ""
+					sub(/.*\//, "", bin)
+					printf "Exec=\"%s/bin/%s\"%s\n", app, esc(bin), args
+					next
+				}
+				/^SystemdService=/ { next }
+				{ print }
+			' "$_svc" > "$_gnome_dst_services/${_svc##*/}"
 		done
 
 		_gnome_esc_services=$(_gnome_xml_escape "$_gnome_dst_services")
@@ -165,34 +145,24 @@ if [ "$_gnome_mode" != passthrough ]; then
 		EOF
 
 		_gnome_bus_ready=0
-		if [ -S "$_gnome_bus_sock" ]; then
-			if _gnome_dbus_probe "$_gnome_bus_addr"; then
-				_gnome_bus_ready=1
-				if is_cmd dbus-send; then
-					dbus-send --bus="$_gnome_bus_addr" --type=method_call \
-						--dest=org.freedesktop.DBus /org/freedesktop/DBus \
-						org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 || :
-				fi
-			fi
+		if [ -S "$_gnome_bus_sock" ] && _gnome_dbus_probe "$_gnome_bus_addr"; then
+			_gnome_bus_ready=1
+			_gnome_dbus_call "$_gnome_bus_addr" /org/freedesktop/DBus \
+				org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 || :
 		fi
 
 		if [ "$_gnome_bus_ready" = 0 ]; then
 			rm -f "$_gnome_bus_sock"
 			if is_cmd dbus-daemon; then
-				_gnome_errfile="$_gnome_dbus_dir/dbus-daemon.err"
-				rm -f "$_gnome_errfile"
 				_gnome_started=$(
 					cd /
 					dbus-daemon --fork --nopidfile \
 						--config-file="$_gnome_dbus_conf" \
 						--address="$_gnome_bus_addr" \
-						--print-address=1 2>"$_gnome_errfile"
+						--print-address=1
 				) || :
 				if [ -n "$_gnome_started" ]; then
 					_gnome_bus_addr=$_gnome_started
-					rm -f "$_gnome_errfile"
-				elif [ -s "$_gnome_errfile" ]; then
-					err_msg "gnome-dbus: $(cat "$_gnome_errfile")"
 				fi
 				if _gnome_dbus_probe "$_gnome_bus_addr"; then
 					_gnome_bus_ready=1
@@ -210,29 +180,20 @@ if [ "$_gnome_mode" != passthrough ]; then
 			if [ -z "${DBUS_SYSTEM_BUS_ADDRESS:-}" ] && [ ! -S /run/dbus/system_bus_socket ]; then
 				DBUS_SYSTEM_BUS_ADDRESS="$_gnome_bus_addr"
 				export DBUS_SYSTEM_BUS_ADDRESS
-				if is_cmd dbus-send; then
-					dbus-send --bus="$_gnome_bus_addr" --type=method_call \
-						--print-reply --reply-timeout=2000 \
-						--dest=org.freedesktop.DBus /org/freedesktop/DBus \
-						org.freedesktop.DBus.UpdateActivationEnvironment \
-						"dict:string:string:DBUS_SYSTEM_BUS_ADDRESS,$_gnome_bus_env_addr" \
-						>/dev/null 2>&1 || :
-				fi
+				_gnome_dbus_call "$_gnome_bus_addr" /org/freedesktop/DBus \
+					org.freedesktop.DBus.UpdateActivationEnvironment \
+					"dict:string:string:DBUS_SYSTEM_BUS_ADDRESS,$_gnome_bus_env_addr" \
+					>/dev/null 2>&1 || :
 			fi
 			XDG_DATA_DIRS="$_gnome_rt${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
 			export XDG_DATA_DIRS
 
 			# Stop the private bus (and its activated helpers) once the last
 			# AppImage launcher PID using it has exited.
-			_gnome_bus_pid=""
-			if is_cmd dbus-send; then
-				_gnome_bus_pid=$(dbus-send --bus="$_gnome_bus_addr" \
-					--type=method_call --print-reply --reply-timeout=2000 \
-					--dest=org.freedesktop.DBus /org/freedesktop/DBus \
-					org.freedesktop.DBus.GetConnectionUnixProcessID \
-					string:org.freedesktop.DBus 2>/dev/null | \
-					sed -n 's/.*uint32 \([0-9][0-9]*\).*/\1/p') || :
-			fi
+			_gnome_bus_pid=$(_gnome_dbus_call "$_gnome_bus_addr" /org/freedesktop/DBus \
+				org.freedesktop.DBus.GetConnectionUnixProcessID \
+				string:org.freedesktop.DBus 2>/dev/null | \
+				sed -n 's/.*uint32 \([0-9][0-9]*\).*/\1/p') || :
 			case "$_gnome_bus_pid" in
 				''|*[!0-9]*)
 					;;
@@ -289,28 +250,13 @@ if [ "$_gnome_mode" != passthrough ]; then
 									WAYLAND_DISPLAY=wayland-0
 									export WAYLAND_DISPLAY
 								fi
-								for _gnome_gsd in \
-									gsd-a11y-settings \
-									gsd-color \
-									gsd-datetime \
-									gsd-housekeeping \
-									gsd-keyboard \
-									gsd-media-keys \
-									gsd-power \
-									gsd-print-notifications \
-									gsd-rfkill \
-									gsd-screensaver-proxy \
-									gsd-sharing \
-									gsd-smartcard \
-									gsd-sound \
-									gsd-usb-protection \
-									gsd-wwan \
-									gsd-xsettings; do
-									if [ -x "$APPDIR/bin/$_gnome_gsd" ]; then
-										"$APPDIR/bin/$_gnome_gsd" \
-											</dev/null >/dev/null 2>&1 &
-										_gnome_gsd_pids="$_gnome_gsd_pids $!"
-									fi
+								for _gnome_gsd in "$APPDIR"/bin/gsd-*; do
+									[ -x "$_gnome_gsd" ] || continue
+									case "${_gnome_gsd##*/}" in
+										gsd-printer) continue ;;
+									esac
+									"$_gnome_gsd" </dev/null >/dev/null 2>&1 &
+									_gnome_gsd_pids="$_gnome_gsd_pids $!"
 								done
 							fi
 						fi

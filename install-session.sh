@@ -21,52 +21,44 @@ can_write_dir() {
 	rm -f "$_probe"
 }
 
+pick_dir() {
+	if can_write_dir "$1"; then
+		printf '%s\n' "$1"
+	elif can_write_dir "$2"; then
+		printf '%s\n' "$2"
+	else
+		echo "Neither $1 nor $2 is writable" >&2
+		exit 1
+	fi
+}
+
 [ "$(id -u)" = 0 ] || { echo "Run as root: sudo $0 $*" >&2; exit 1; }
 
 if [ "${1:-}" = "--uninstall" ]; then
 	_removed=0
-	for _d in "$DEFAULT_DESKTOP_DIR/$DESKTOP_NAME" "$FALLBACK_DESKTOP_DIR/$DESKTOP_NAME"; do
-		if [ -e "$_d" ] || [ -L "$_d" ]; then
-			rm -f "$_d"
-			echo "Removed $_d"
+	for _path in \
+		"$DEFAULT_DESKTOP_DIR/$DESKTOP_NAME" \
+		"$FALLBACK_DESKTOP_DIR/$DESKTOP_NAME" \
+		"$DEFAULT_DIR/$APP_NAME" \
+		"$FALLBACK_DIR/$APP_NAME"; do
+		if [ -e "$_path" ] || [ -L "$_path" ]; then
+			rm -f "$_path"
+			case "$_path" in
+				*/"$APP_NAME") rmdir "${_path%/*}" 2>/dev/null || : ;;
+			esac
+			echo "Removed $_path"
 			_removed=1
 		fi
 	done
-	for _dir in "$DEFAULT_DIR" "$FALLBACK_DIR"; do
-		_app="$_dir/$APP_NAME"
-		if [ -e "$_app" ] || [ -L "$_app" ]; then
-			rm -f "$_app"
-			rmdir "$_dir" 2>/dev/null || :
-			echo "Removed $_app"
-			_removed=1
-		fi
-	done
-	if [ "$_removed" = 0 ]; then
-		echo "Nothing to remove"
-	fi
+	[ "$_removed" = 1 ] || echo "Nothing to remove"
 	exit 0
 fi
 
 [ -f "${1:-}" ] || { echo "Usage: sudo $0 /path/to/GNOME-*.AppImage | --uninstall" >&2; exit 1; }
 
-if can_write_dir "$DEFAULT_DIR"; then
-	DIR="$DEFAULT_DIR"
-elif can_write_dir "$FALLBACK_DIR"; then
-	# /usr/local/libexec gets usr_t on SELinux systems without adding to PATH.
-	DIR="$FALLBACK_DIR"
-else
-	echo "Neither $DEFAULT_DIR nor $FALLBACK_DIR is writable" >&2
-	exit 1
-fi
-
-if can_write_dir "$DEFAULT_DESKTOP_DIR"; then
-	DESKTOP_DIR="$DEFAULT_DESKTOP_DIR"
-elif can_write_dir "$FALLBACK_DESKTOP_DIR"; then
-	DESKTOP_DIR="$FALLBACK_DESKTOP_DIR"
-else
-	echo "Neither $DEFAULT_DESKTOP_DIR nor $FALLBACK_DESKTOP_DIR is writable" >&2
-	exit 1
-fi
+# /usr/local/libexec gets usr_t on SELinux systems without adding to PATH.
+DIR=$(pick_dir "$DEFAULT_DIR" "$FALLBACK_DIR")
+DESKTOP_DIR=$(pick_dir "$DEFAULT_DESKTOP_DIR" "$FALLBACK_DESKTOP_DIR")
 
 APP="$DIR/$APP_NAME"
 DESKTOP="$DESKTOP_DIR/$DESKTOP_NAME"
