@@ -100,6 +100,7 @@ if [ "$_gnome_mode" != passthrough ]; then
 		_gnome_dbus_conf="$_gnome_dbus_dir/session.conf"
 		_gnome_bus_sock="$_gnome_dbus_dir/bus"
 		_gnome_bus_addr="unix:path=$(_gnome_dbus_addr_escape "$_gnome_bus_sock")"
+		_gnome_bus_env_addr=$_gnome_bus_addr
 		_gnome_appdir_exec=$(_gnome_exec_escape "$APPDIR")
 
 		mkdir -p -m 700 "$_gnome_dbus_dir"
@@ -209,6 +210,14 @@ if [ "$_gnome_mode" != passthrough ]; then
 			if [ -z "${DBUS_SYSTEM_BUS_ADDRESS:-}" ] && [ ! -S /run/dbus/system_bus_socket ]; then
 				DBUS_SYSTEM_BUS_ADDRESS="$_gnome_bus_addr"
 				export DBUS_SYSTEM_BUS_ADDRESS
+				if is_cmd dbus-send; then
+					dbus-send --bus="$_gnome_bus_addr" --type=method_call \
+						--print-reply --reply-timeout=2000 \
+						--dest=org.freedesktop.DBus /org/freedesktop/DBus \
+						org.freedesktop.DBus.UpdateActivationEnvironment \
+						"dict:string:string:DBUS_SYSTEM_BUS_ADDRESS,$_gnome_bus_env_addr" \
+						>/dev/null 2>&1 || :
+				fi
 			fi
 			XDG_DATA_DIRS="$_gnome_rt${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
 			export XDG_DATA_DIRS
