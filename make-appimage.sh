@@ -85,17 +85,21 @@ quick-sharun \
 	/usr/lib/libwebkitgtk-6.0.so*       \
 	/usr/share/gnome-control-center     \
 	/usr/share/evolution-data-server    \
+	/usr/share/fonts/Adwaita            \
 	/usr/share/gnome-shell              \
 	/usr/share/gnome-session            \
 	/usr/share/gnome-settings-daemon    \
 	/usr/share/gvfs                     \
+	/usr/share/ibus/component           \
+	/usr/share/ibus/keymaps             \
 	/usr/share/libwacom                 \
 	/usr/share/sounds/freedesktop       \
 	/usr/share/xml/iso-codes            \
 	/usr/share/xdg-desktop-portal       \
 	/usr/share/wayland-sessions         \
 	/usr/share/applications             \
-	/usr/share/dbus-1
+	/usr/share/dbus-1                   \
+	/usr/share/zoneinfo
 
 # Additional changes can be done in between here
 # Workaround for Anylinux-AppImages#1068: quick-sharun rewrites all /usr/lib
@@ -108,59 +112,43 @@ for _h in \
 	gnome-control-center-print-renderer \
 	gnome-session-init-worker \
 	gsd-printer               \
+	gvfsd-fuse                \
 	mutter-backlight-helper   \
 	mutter-devkit             \
 	mutter-x11-frames; do
 	if [ -e "./AppDir/bin/$_h" ]; then
-		rm -f "./AppDir/lib/$_h"
 		ln -s "../bin/$_h" "./AppDir/lib/$_h"
 	fi
 done
 
-for _g in ./AppDir/bin/gvfsd-*; do
-	if [ -e "$_g" ]; then
-		_gh=${_g##*/}
-		rm -f "./AppDir/lib/$_gh"
-		ln -s "../bin/$_gh" "./AppDir/lib/$_gh"
-	fi
-done
+if [ -e ./AppDir/bin/ibus-x11 ]; then
+	mkdir -p ./AppDir/lib/ibus
+	ln -s ../../bin/ibus-x11 ./AppDir/lib/ibus/ibus-x11
+fi
 
-mkdir -p ./AppDir/lib/ibus
-for _i in ibus-dconf ibus-engine-simple ibus-x11; do
-	if [ -e "./AppDir/bin/$_i" ]; then
-		rm -f "./AppDir/lib/ibus/$_i"
-		ln -s "../../bin/$_i" "./AppDir/lib/ibus/$_i"
-	fi
-done
+rm -f \
+	./AppDir/share/gvfs/remote-volume-monitors/udisks2.monitor \
+	./AppDir/share/ibus/component/gtkextension.xml \
+	./AppDir/share/ibus/component/gtkpanel.xml
+find ./AppDir/share/gvfs -type d -empty -delete
 
 mkdir -p \
 	./AppDir/share/backgrounds/gnome \
-	./AppDir/share/gnome-background-properties \
-	./AppDir/share/fonts \
-	./AppDir/share/ibus
+	./AppDir/share/gnome-background-properties
 cp /usr/share/backgrounds/gnome/adwaita-l.jxl /usr/share/backgrounds/gnome/adwaita-d.jxl \
 	./AppDir/share/backgrounds/gnome/
 cp /usr/share/gnome-background-properties/adwaita.xml \
 	./AppDir/share/gnome-background-properties/
-cp -r /usr/share/fonts/Adwaita ./AppDir/share/fonts/Adwaita
-cp -r /usr/share/ibus/component /usr/share/ibus/keymaps ./AppDir/share/ibus/
-rm -f ./AppDir/share/ibus/component/gtkextension.xml ./AppDir/share/ibus/component/gtkpanel.xml
-cp -r /usr/share/zoneinfo ./AppDir/share/zoneinfo
 
-_tmp_lib=$(sed -n 's/^_tmp_lib=//p' ./AppDir/bin/01-path-mapping-hardcoded.hook)
-_tmp_share=$(sed -n 's/^_tmp_share=//p' ./AppDir/bin/01-path-mapping-hardcoded.hook)
-if [ -z "$_tmp_lib" ] || [ -z "$_tmp_share" ]; then
-	echo "ERROR: Could not find _tmp_lib/_tmp_share in 01-path-mapping-hardcoded.hook" >&2
-	exit 1
-fi
-sed -i "s|/usr/lib/gvfsd-|/tmp/$_tmp_lib/gvfsd-|g" \
+_gnome_link=/tmp/.anylinux-gnome
+sed -i "s|/usr/lib/gvfsd-|$_gnome_link/bin/gvfsd-|g" \
 	./AppDir/share/gvfs/mounts/*.mount
-sed -i "s|<exec>/usr/lib/ibus/|<exec>/tmp/$_tmp_lib/ibus/|g" \
+sed -i "s|<exec>/usr/lib/ibus/|<exec>$_gnome_link/bin/|g" \
 	./AppDir/share/ibus/component/*.xml
-sed -i "s|/usr/share/backgrounds/gnome/|/tmp/$_tmp_share/backgrounds/gnome/|g" \
+sed -i "s|/usr/share/backgrounds/gnome/|$_gnome_link/share/backgrounds/gnome/|g" \
 	./AppDir/share/gnome-background-properties/adwaita.xml \
 	./AppDir/share/glib-2.0/schemas/org.gnome.desktop.background.gschema.xml
-sed -i "s|/usr/share/backgrounds/gnome/adwaita-timed.xml|/tmp/$_tmp_share/backgrounds/gnome/adwaita-l.jxl|g" \
+sed -i "s|/usr/share/backgrounds/gnome/adwaita-timed.xml|$_gnome_link/share/backgrounds/gnome/adwaita-l.jxl|g" \
 	./AppDir/share/glib-2.0/schemas/org.gnome.desktop.screensaver.gschema.xml
 glib-compile-schemas ./AppDir/share/glib-2.0/schemas
 

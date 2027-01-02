@@ -1,0 +1,26 @@
+#!/bin/sh
+
+_gnome_link=/tmp/.anylinux-gnome
+if [ -e "$_gnome_link" ] && [ ! -L "$_gnome_link" ]; then
+	err_msg "ERROR! $_gnome_link exists and is not a symlink!"
+	exit 1
+fi
+if rm -f "$_gnome_link" 2>/dev/null; then
+	ln -s "$APPDIR" "$_gnome_link" 2>/dev/null || :
+fi
+if [ -L "$_gnome_link" ] && [ -e "$_gnome_link" ]; then
+	if [ ! -d "$_gnome_link" ]; then
+		err_msg "ERROR! $_gnome_link is a symlink to something that is not a directory!"
+		exit 1
+	fi
+	_gnome_dir_a=$(cd -P -- "$_gnome_link" 2>/dev/null && printf '%s' "$PWD") || :
+	_gnome_dir_b=$(cd -P -- "$APPDIR" 2>/dev/null && printf '%s' "$PWD") || :
+	if [ -n "$_gnome_dir_a" ] && [ "$_gnome_dir_a" != "$_gnome_dir_b" ]; then
+		err_msg "ERROR! $_gnome_link points to $_gnome_dir_a and not to $APPDIR"
+		exit 1
+	fi
+elif [ -L "$_gnome_link" ]; then
+	err_msg "WARNING! $_gnome_link is a dangling symlink, cannot verify it"
+else
+	err_msg "WARNING! Failed to create symlink at $_gnome_link"
+fi
