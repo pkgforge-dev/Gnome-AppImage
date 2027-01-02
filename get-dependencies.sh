@@ -7,12 +7,15 @@ ARCH=$(uname -m)
 echo "Installing package dependencies..."
 echo "---------------------------------------------------------------"
 pacman -Syu --noconfirm \
+	adwaita-fonts         \
 	adwaita-icon-theme    \
 	dbus                  \
 	dconf                 \
 	evolution-data-server \
+	gnome-backgrounds     \
 	gnome-bluetooth-3.0   \
 	gnome-control-center  \
+	gnome-keyring         \
 	gnome-shell           \
 	gst-plugin-pipewire   \
 	gst-plugins-good      \
@@ -21,6 +24,9 @@ pacman -Syu --noconfirm \
 	libmalcontent         \
 	mutter-devkit         \
 	pipewire-jack         \
+	sound-theme-freedesktop \
+	tecla                 \
+	tzdata                \
 	xdg-desktop-portal    \
 	xorg-xkbcomp
 

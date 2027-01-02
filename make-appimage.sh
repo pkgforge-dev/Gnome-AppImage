@@ -14,6 +14,7 @@ export DESKTOP=DUMMY
 export MAIN_BIN=gnome-shell
 export PATH_MAPPING='/usr/bin/Xwayland:${SHARUN_DIR}/bin/Xwayland
 /usr/bin/gnome-control-center:${SHARUN_DIR}/bin/gnome-control-center
+/usr/bin/tecla:${SHARUN_DIR}/bin/tecla
 /usr/bin/xkbcomp:${SHARUN_DIR}/bin/xkbcomp'
 export PATH_MAPPING_HARDCODED='Xwayland'
 # org.gnome.Shell.Screencast loads GStreamer via GJS, not direct DT_NEEDED.
@@ -37,11 +38,17 @@ quick-sharun \
 	/usr/bin/dconf                      \
 	/usr/bin/dbus-daemon                \
 	/usr/bin/dbus-send                  \
+	/usr/bin/glib-compile-schemas       \
+	/usr/bin/gnome-keyring-daemon       \
 	/usr/bin/ibus-daemon                \
+	/usr/bin/tecla                      \
 	/usr/bin/Xwayland                   \
 	/usr/bin/xkbcomp                    \
+	/usr/lib/camel-lock-helper-1.2      \
 	/usr/lib/dconf-service              \
+	/usr/lib/evolution-addressbook-factory-subprocess \
 	/usr/lib/evolution-calendar-factory \
+	/usr/lib/evolution-calendar-factory-subprocess \
 	/usr/lib/evolution-source-registry  \
 	/usr/lib/gnome-control-center-*     \
 	/usr/lib/gnome-shell-calendar-server \
@@ -49,6 +56,10 @@ quick-sharun \
 	/usr/lib/gnome-shell-perf-helper    \
 	/usr/lib/gnome-shell-portal-helper  \
 	/usr/lib/gnome-session-*            \
+	/usr/lib/gvfsd*                     \
+	/usr/lib/ibus/ibus-dconf            \
+	/usr/lib/ibus/ibus-engine-simple    \
+	/usr/lib/ibus/ibus-x11              \
 	/usr/lib/mutter-*                   \
 	/usr/lib/xdg-desktop-portal-gnome   \
 	/usr/lib/gsd-*                      \
@@ -74,37 +85,78 @@ quick-sharun \
 	/usr/lib/libwebkitgtk-6.0.so*       \
 	/usr/share/gnome-control-center     \
 	/usr/share/evolution-data-server    \
+	/usr/share/fonts/Adwaita            \
 	/usr/share/gnome-shell              \
 	/usr/share/gnome-session            \
 	/usr/share/gnome-settings-daemon    \
+	/usr/share/gvfs                     \
+	/usr/share/ibus/component           \
+	/usr/share/ibus/keymaps             \
 	/usr/share/libwacom                 \
+	/usr/share/sounds/freedesktop       \
 	/usr/share/xml/iso-codes            \
 	/usr/share/xdg-desktop-portal       \
 	/usr/share/wayland-sessions         \
 	/usr/share/applications             \
-	/usr/share/dbus-1
+	/usr/share/dbus-1                   \
+	/usr/share/zoneinfo
 
 # Additional changes can be done in between here
 # Workaround for Anylinux-AppImages#1068: quick-sharun rewrites all /usr/lib
 # occurrences in libmutter, gsd-print-notifications, and gnome-session to
 # /tmp/<3chars> (AppDir/lib), while deploying these helpers into AppDir/bin.
 for _h in \
+	camel-lock-helper-1.2 \
+	evolution-addressbook-factory-subprocess \
+	evolution-calendar-factory-subprocess \
 	gnome-control-center-print-renderer \
 	gnome-session-init-worker \
 	gsd-printer               \
+	gvfsd-fuse                \
 	mutter-backlight-helper   \
 	mutter-devkit             \
 	mutter-x11-frames; do
 	if [ -e "./AppDir/bin/$_h" ]; then
-		rm -f "./AppDir/lib/$_h"
 		ln -s "../bin/$_h" "./AppDir/lib/$_h"
 	fi
 done
+
+if [ -e ./AppDir/bin/ibus-x11 ]; then
+	mkdir -p ./AppDir/lib/ibus
+	ln -s ../../bin/ibus-x11 ./AppDir/lib/ibus/ibus-x11
+fi
+
+rm -f \
+	./AppDir/share/gvfs/remote-volume-monitors/udisks2.monitor \
+	./AppDir/share/ibus/component/gtkextension.xml \
+	./AppDir/share/ibus/component/gtkpanel.xml
+find ./AppDir/share/gvfs -type d -empty -delete
+
+mkdir -p \
+	./AppDir/share/backgrounds/gnome \
+	./AppDir/share/gnome-background-properties
+cp /usr/share/backgrounds/gnome/adwaita-l.jxl /usr/share/backgrounds/gnome/adwaita-d.jxl \
+	./AppDir/share/backgrounds/gnome/
+cp /usr/share/gnome-background-properties/adwaita.xml \
+	./AppDir/share/gnome-background-properties/
+
+_gnome_link=/tmp/.anylinux-gnome
+sed -i "s|/usr/lib/gvfsd-|$_gnome_link/bin/gvfsd-|g" \
+	./AppDir/share/gvfs/mounts/*.mount
+sed -i "s|<exec>/usr/lib/ibus/|<exec>$_gnome_link/bin/|g" \
+	./AppDir/share/ibus/component/*.xml
+sed -i "s|/usr/share/backgrounds/gnome/|$_gnome_link/share/backgrounds/gnome/|g" \
+	./AppDir/share/gnome-background-properties/adwaita.xml \
+	./AppDir/share/glib-2.0/schemas/org.gnome.desktop.background.gschema.xml
+sed -i "s|/usr/share/backgrounds/gnome/adwaita-timed.xml|$_gnome_link/share/backgrounds/gnome/adwaita-l.jxl|g" \
+	./AppDir/share/glib-2.0/schemas/org.gnome.desktop.screensaver.gschema.xml
+glib-compile-schemas ./AppDir/share/glib-2.0/schemas
 
 find ./AppDir/share/applications -type f ! \( \
 	-name 'gnome-*-panel.desktop' \
 	-o -name 'org.gnome.Settings.desktop' \
 	-o -name 'org.gnome.Shell.*.desktop' \
+	-o -name 'org.gnome.Tecla.desktop' \
 \) -delete
 
 find ./AppDir/share/dbus-1 -type f ! \( \
@@ -114,7 +166,12 @@ find ./AppDir/share/dbus-1 -type f ! \( \
 	-o -name 'org.gnome.Settings*.service' \
 	-o -name 'org.gnome.evolution.dataserver.Calendar8.service' \
 	-o -name 'org.gnome.evolution.dataserver.Sources5.service' \
+	-o -name 'org.gnome.keyring.service' \
+	-o -name 'org.freedesktop.impl.portal.Secret.service' \
 	-o -name 'org.freedesktop.impl.portal.desktop.gnome.service' \
+	-o -name 'org.freedesktop.secrets.service' \
+	-o -name 'org.gtk.vfs.Daemon.service' \
+	-o -name 'org.gtk.vfs.Metadata.service' \
 \) -delete
 find ./AppDir/share/dbus-1 -type d -empty -delete
 
